@@ -3828,36 +3828,13 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
         // off the space before here (Word: 24 pt before after 10 pt after leaves 14 pt).
         before = (before - after.max(0.0)).max(0.0);
     }
-    if let Some((style, ctxl, mut after, after_auto, listed)) = pb.prev.take()
+    if let Some(prev) = pb.prev.take()
         && !pb.at_top()
     {
-        // Contextual spacing suppresses each paragraph's own side of the gap.
-        if style == pl.rp.style {
-            if ctxl {
-                pb.y -= after;
-                before = (before - after).max(0.0);
-                after = 0.0;
-            }
-            if pl.rp.contextual_spacing {
-                before = 0.0;
-            }
-        }
-        // Automatic spacing: none between two list items (as in an HTML list; measured in Word:
-        // any two items, of one list or two, at any level).
-        if listed && label.is_some() {
-            if after_auto {
-                pb.y -= after;
-                after = 0.0;
-            }
-            if pl.rp.before_auto {
-                before = 0.0;
-            }
-        }
-        // The space between two paragraphs is the larger of the first's space after and the
-        // second's space before, not their sum.
-        if before > 0.0 && after > 0.0 && !ctx.doc.settings.sum_paragraph_spacing {
-            before = (before - after).max(0.0);
-        }
+        let (after, merged) = merged_gap(ctx, &prev, &pl.rp, label.is_some(), before);
+        // The previous paragraph's space after was already added below it.
+        pb.y -= prev.2 - after;
+        before = merged;
     }
     // Automatic spacing: none at the top of the document.
     if pl.rp.before_auto && block == 0 {
@@ -3875,7 +3852,13 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
     // that doesn't breaks as usual, its last lines going over with the next paragraph.
     let height = pl.height + top_room + bottom_room;
     if pl.rp.keep_lines || (pl.rp.keep_next && pb.y + height <= pb.bottom + 0.01) {
-        let need = height + if pl.rp.keep_next { next_first_line(ctx, block, width, 0, &mut ctx.counters.clone()) } else { 0.0 };
+        let need = height
+            + if pl.rp.keep_next {
+                let kept = (pl.rp.style.clone(), pl.rp.contextual_spacing, pl.rp.space_after, pl.rp.after_auto, label.is_some());
+                next_first_line(ctx, block, width, 0, &mut ctx.counters.clone(), kept)
+            } else {
+                0.0
+            };
         // (Against the whole column: balanced columns grow to hold it.)
         // With the 0.01 pt of slack the other fit checks take.
         if pb.y + need > pb.bottom + 0.01 && !pb.at_top() && need <= pb.uncapped_bottom() - pb.top {
@@ -4307,6 +4290,45 @@ fn mirror_shift(rp: &wordcraft_doc::resolve::ResolvedPara, number: u32, web: boo
     right - left
 }
 
+/// The space after the previous paragraph (`prev`, as `PageBuilder::prev` holds it) and the space
+/// `before` the next one (resolved as `rp`, `listed` when it has a list label) that stay between
+/// the two.
+fn merged_gap(
+    ctx: &Ctx,
+    prev: &(String, bool, f32, bool, bool),
+    rp: &wordcraft_doc::resolve::ResolvedPara,
+    listed: bool,
+    mut before: f32,
+) -> (f32, f32) {
+    let (style, ctxl, mut after, after_auto, prev_listed) = (&prev.0, prev.1, prev.2, prev.3, prev.4);
+    // Contextual spacing suppresses each paragraph's own side of the gap.
+    if *style == rp.style {
+        if ctxl {
+            before = (before - after).max(0.0);
+            after = 0.0;
+        }
+        if rp.contextual_spacing {
+            before = 0.0;
+        }
+    }
+    // Automatic spacing: none between two list items (as in an HTML list; measured in Word:
+    // any two items, of one list or two, at any level).
+    if prev_listed && listed {
+        if after_auto {
+            after = 0.0;
+        }
+        if rp.before_auto {
+            before = 0.0;
+        }
+    }
+    // The space between two paragraphs is the larger of the first's space after and the
+    // second's space before, not their sum.
+    if before > 0.0 && after > 0.0 && !ctx.doc.settings.sum_paragraph_spacing {
+        before = (before - after).max(0.0);
+    }
+    (after, before)
+}
+
 /// The space after body paragraph `block` (resolved as `rp`) that is really left below it: none
 /// when contextual spacing or automatic spacing between list items drops it before the next
 /// paragraph. Same tests as the spacing between paragraphs in `place_para_in_flow`: contextual
@@ -4329,20 +4351,23 @@ fn space_after_kept(ctx: &Ctx, block: usize, rp: &wordcraft_doc::resolve::Resolv
     after
 }
 
-/// The room the paragraphs after `block` need on the page for keep with next: enough of the
+/// The room the paragraphs after `block` need on the page for keep with next: the gap the flow
+/// leaves below `block` (its space after, `prev` as `PageBuilder::prev` holds it, merged with the
+/// next one's space before as between any two paragraphs), then enough of the
 /// next one to start there — its first line, two of its lines with widow/orphan control (it
 /// doesn't leave a single line at the bottom of a page; it moves over whole instead), all three
 /// of a three-line one under that control (two would leave a widow), or all
 /// of it under keep lines together — or all of it and what it keeps with in turn when it is
 /// kept with the next too (a chain moves together in Word). Word carries a kept heading over
 /// when the paragraph after it cannot start on the page (#966).
-fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counters: &mut Counters) -> f32 {
+fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counters: &mut Counters, prev: (String, bool, f32, bool, bool)) -> f32 {
     match ctx.doc.body.get(block + 1).map(|b| &**b) {
         Some(Block::Para(p)) => {
             // Keep list indents and label metrics without consuming the document counters.
             let rp = ctx.doc.styles.resolve_para(&p.props);
             let label =
                 p.props.numbering.or(rp.numbering).filter(|n| n.num != 0).and_then(|n| counters.next_label(&ctx.doc.numbering, n.num, n.level));
+            let listed = label.is_some();
             let env = para::ParaEnv {
                 doc: ctx.doc,
                 width,
@@ -4366,9 +4391,11 @@ fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counte
             // Its border room, unless it joins the paragraph before (or after) in one box.
             let own = Edges::own(&pl, 0, pl.lines.len());
             let top = if joined(ctx.doc, &ctx.doc.body, block + 1, Some(block), None) { 0.0 } else { own.top };
+            let (after, before) = merged_gap(ctx, &prev, &pl.rp, listed, pl.rp.space_before);
             if pl.rp.keep_next && depth < 8 {
                 let bottom = if joined(ctx.doc, &ctx.doc.body, block + 1, Some(block + 2), None) { 0.0 } else { own.bottom };
-                pl.rp.space_before + top + pl.height + bottom + pl.rp.space_after + next_first_line(ctx, block + 1, width, depth + 1, counters)
+                let kept = (pl.rp.style.clone(), pl.rp.contextual_spacing, pl.rp.space_after, pl.rp.after_auto, listed);
+                after + before + top + pl.height + bottom + next_first_line(ctx, block + 1, width, depth + 1, counters, kept)
             } else {
                 // The room this one needs to start on the page with the kept paragraph before
                 // it (#966).
@@ -4376,7 +4403,8 @@ fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counte
                     (Some(first), Some(last)) => last.top + last.height - first.top,
                     _ => 0.0,
                 };
-                pl.rp.space_before
+                after
+                    + before
                     + top
                     + if pl.rp.keep_lines {
                         pl.height
@@ -4388,7 +4416,8 @@ fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counte
                     }
             }
         }
-        Some(Block::Table(_)) => 24.0,
+        // The space after `block` comes before the table too (a table merges no gap with it).
+        Some(Block::Table(_)) => prev.2 + 24.0,
         None => 0.0,
     }
 }
@@ -4998,6 +5027,8 @@ mod tests_budget;
 mod tests_complex;
 #[cfg(test)]
 mod tests_grid;
+#[cfg(test)]
+mod tests_keep_next_space_after;
 #[cfg(test)]
 mod tests_ligature;
 #[cfg(test)]
