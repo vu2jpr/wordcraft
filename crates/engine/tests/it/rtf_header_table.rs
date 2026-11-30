@@ -77,3 +77,33 @@ fn the_header_written_from_rtf_survives_a_second_save() {
     let second = wordcraft_docx::write(&wordcraft_docx::read(&first).unwrap()).unwrap();
     assert_eq!(header_xml(&first), header_xml(&second));
 }
+
+/// An empty table cell is as tall as the size in effect at its mark, as Word lays it out
+/// (storytold/craft-libs#4386): SAS sets `\fs20` at the top level, so a row of empty cells is a
+/// 10 pt line, as tall as a row of 10 pt text, not a 12 pt one.
+#[test]
+fn a_row_of_empty_fs20_cells_is_as_tall_as_a_row_of_text() {
+    let row = |cell: &str| format!("\\trowd\\cellx4000\\cellx8000\n{cell}\n{cell}\n\\row\n");
+    let rtf = format!(
+        "{{\\rtf1\\ansi\\deff0{{\\fonttbl{{\\f0 Courier New;}}}}\n\\fs20\n{}{}{}{}\\pard\\fs20 End\\par}}",
+        row(r"\pard\intbl{\fs20 Made-up}\cell"),
+        row(r"\pard\intbl{\fs20 {}}\cell"),
+        row(r"\pard\intbl{\fs20 Made-up}\cell"),
+        row(r"\pard\intbl{\fs20 {}}\cell"),
+    );
+    let doc = wordcraft_formats::import("rtf", rtf.as_bytes()).unwrap().unwrap();
+    let l = layout(&doc, &mut LayoutCache::new(), &LayoutOptions::default());
+    // The first cell's line top in each row, then the paragraph after the table.
+    let tops: Vec<f32> = l.pages[0]
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Placed::Lines { story: wordcraft_doc::StoryRef::Body, path, y, .. } if path.0.get(2).is_none_or(|c| *c == 0) => Some(*y),
+            _ => None,
+        })
+        .collect();
+    let steps: Vec<f32> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(steps.len(), 4, "{tops:?}");
+    assert!((steps[1] - steps[0]).abs() < 0.01, "the empty row is as tall as the text row: {steps:?}");
+    assert!((steps[3] - steps[2]).abs() < 0.01, "{steps:?}");
+}

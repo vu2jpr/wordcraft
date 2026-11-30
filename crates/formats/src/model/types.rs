@@ -244,6 +244,9 @@ pub struct Para {
     pub borders: Option<wordcraft_doc::props::Borders>,
     /// The section this paragraph ends (RTF `\sect`), as the document's last paragraph of it.
     pub section: Option<Box<wordcraft_doc::SectionProps>>,
+    /// The character formatting of the paragraph mark, for a paragraph without text: its size is
+    /// the paragraph's height (RTF: the formatting in effect at `\par` or `\cell`).
+    pub mark: Option<Box<Fmt>>,
     /// Tracked insertion of the paragraph mark.
     pub mark_ins: Option<Box<RevMark>>,
     /// Tracked deletion of the paragraph mark (only [`from_doc_tracked`] and formats that keep

@@ -424,6 +424,16 @@ impl Reader {
                 }
             }
         }
+        // A paragraph without text is as tall as the formatting in effect at its mark (`\par`,
+        // `\cell`), as Word lays it out (storytold/craft-libs#4386): that formatting is its
+        // mark's. A size set only in a group closed before the mark is no longer in effect.
+        if p.is_empty() {
+            let mut f = self.st.fmt.clone();
+            drop_style_formatting(p.kind, &base, &mut f);
+            if f != Fmt::default() {
+                p.mark = Some(Box::new(f));
+            }
+        }
         self.para_has = false;
         if self.st.intbl || in_cell {
             self.cell.push(FBlock::Para(p));

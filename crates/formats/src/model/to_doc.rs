@@ -258,6 +258,10 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        // A paragraph without text keeps its mark's formatting (its size is the paragraph's height).
+        if let Some(m) = p.mark.as_deref().filter(|_| p.is_empty()) {
+            out.mark = self.budget(char_props(m));
+        }
         out.mark.ins = p.mark_ins.as_deref().map(|m| self.revision(RevisionKind::Insert, m));
         out.mark.del = p.mark_del.as_deref().map(|m| self.revision(RevisionKind::Delete, m));
         out.normalize();
