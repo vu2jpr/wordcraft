@@ -894,3 +894,37 @@ fn a_percent_stacked_combination_scales_its_axis_to_the_line() {
         "the axis reaches the line's 20 (2000%): {ticks:?}"
     );
 }
+
+/// A legend placed by hand is drawn over the plot, after its fill and series: drawn first, an
+/// opaque plot area or a column hid it.
+#[test]
+fn a_hand_placed_legend_is_drawn_over_the_plot() {
+    let legend = r#"<c:legend><c:legendPos val="b"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.3"/><c:y val="0.4"/><c:w val="0.4"/><c:h val="0.1"/></c:manualLayout></c:layout></c:legend>"#;
+    let plot = format!(
+        r#"<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></c:spPr></c:plotArea>{legend}"#,
+        ser(0, "Sales", Some("FF0000"), &["A", "B"], &["1", "2"]),
+    );
+    let items = chart_items(&whole_chart(&plot), &theme(), 300.0, 200.0);
+    let at = |f: &dyn Fn(&GraphicItem) -> bool| items.iter().rposition(f);
+    let entry = items.iter().position(|it| matches!(it, GraphicItem::Text { text, .. } if text == "Sales")).expect("the legend entry");
+    let plot_fill = at(&|it| matches!(it, GraphicItem::Fill { .. })).expect("the plot's fill");
+    let column = at(&|it| matches!(it, GraphicItem::Path { fill: Some(c), .. } if *c == Rgb(0xFF, 0, 0))).expect("a column");
+    assert!(entry > plot_fill && entry > column, "the legend after the plot: {entry} vs {plot_fill}, {column}");
+}
+
+/// A legend placed by hand is laid out as its position says: on the right, as a column, so a
+/// tall box one entry wide lists every entry, not the three rows a row layout allows.
+#[test]
+fn a_hand_placed_side_legend_lists_its_entries_in_a_column() {
+    let legend = r#"<c:legend><c:legendPos val="r"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.8"/><c:y val="0.1"/><c:w val="0.15"/><c:h val="0.8"/></c:manualLayout></c:layout></c:legend>"#;
+    let names = ["N1", "N2", "N3", "N4", "N5", "N6"];
+    let sers: String = names.iter().enumerate().map(|(i, n)| ser(i, n, None, &["A"], &["1"])).collect();
+    let plot = format!(
+        r#"<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{sers}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea>{legend}"#
+    );
+    let texts = chart_texts(&chart_items(&whole_chart(&plot), &theme(), 300.0, 200.0));
+    for n in names {
+        let r = texts.iter().find(|(t, _, _)| t == n).map(|(_, r, _)| *r).unwrap_or_else(|| panic!("{n} missing: {texts:?}"));
+        assert!(r[0] >= 239.0 && r[1] >= 19.0 && r[1] + r[3] <= 181.0, "{n} inside the box: {r:?}");
+    }
+}
