@@ -29,6 +29,7 @@ mod section_valign;
 mod settings_merge;
 mod text_boxes;
 mod toc_ranges;
+mod trailing_paragraph;
 mod vml_shapes;
 mod word_xml;
 mod wordml2003_write;

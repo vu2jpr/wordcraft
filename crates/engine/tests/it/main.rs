@@ -5,6 +5,8 @@ mod macro_packages;
 mod odt_sections;
 mod recovery_format;
 #[cfg(not(target_arch = "wasm32"))]
+mod rtf_header_table;
+#[cfg(not(target_arch = "wasm32"))]
 mod rtf_sections;
 #[cfg(not(target_arch = "wasm32"))]
 mod safe_save;
