@@ -4144,6 +4144,25 @@ fn drop_cap_layout(set: impl Fn(&mut wordcraft_doc::props::ParaProps)) -> std::s
     pl
 }
 
+/// The Drop Cap font draws the letter even when the letter is non-ASCII and its run names a
+/// high-ANSI font of its own.
+#[test]
+fn a_drop_cap_font_beats_the_runs_high_ansi_font() {
+    let (cap, hansi) = ("Source Serif 4", "JetBrains Mono");
+    let text = "\u{c9}very line of this paragraph wraps around a large first letter. ".repeat(6);
+    let mut d = Document::from_text(&text);
+    d.format_range(&Pos::body(0, 0), &Pos::body(0, text.len()), &|c| c.font_hansi = Some(hansi.into())).unwrap();
+    d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
+        p.drop_cap = Some(3);
+        p.drop_cap_font = Some(cap.into());
+    })
+    .unwrap();
+    let l = lay(&d);
+    let para = l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { Some(para.clone()) } else { None }).unwrap();
+    let first = para.clusters.first().unwrap();
+    assert_eq!(para.styles[first.style as usize].face.get().family, cap);
+}
+
 /// #2601: Drop Cap Options. Dropped indents the first lines by the letter's width plus the
 /// distance from the text; In margin leaves every line at the paragraph's indent and hangs the
 /// letter left of it, the distance away; the letter takes the chosen font.
@@ -8261,6 +8280,97 @@ fn east_asian_text_takes_the_asian_font_and_latin_text_the_latin_font() {
         let want = if ch.is_ascii() { latin_face } else { asian_face };
         assert_eq!(face, want, "{ch:?} in {}", if ch.is_ascii() { latin } else { &asian });
     }
+}
+
+#[test]
+fn hansi_font_sets_non_ascii_latin_text_and_ascii_font_the_rest() {
+    // `w:hAnsi` names the font of a run's non-ASCII Latin characters (curly quotes, accented
+    // letters), `w:ascii` that of U+0000-U+007F (ECMA-376 Part 1 §17.3.2.26): a run with only an
+    // hAnsi font keeps the inherited font for its ASCII text.
+    let (ascii, hansi) = ("Source Serif 4", "JetBrains Mono");
+    let text = "say “café” now";
+    let mut d = Document::from_text(text);
+    d.format_range(&Pos::body(0, 0), &Pos::body(0, text.len()), &|c| {
+        c.font = Some(ascii.into());
+        c.font_hansi = Some(hansi.into());
+    })
+    .unwrap();
+    let l = lay(&d);
+    let para =
+        l.pages.iter().flat_map(|p| p.items.iter()).find_map(|it| if let Placed::Lines { para, .. } = it { Some(para) } else { None }).unwrap();
+    let mut seen = (false, false);
+    for c in &para.clusters {
+        let Some(ch) = text.get(c.start..c.end).and_then(|s| s.chars().next()).filter(|ch| !ch.is_whitespace()) else { continue };
+        let family = para.styles[c.style as usize].face.get().family.clone();
+        let want = if ch.is_ascii() { ascii } else { hansi };
+        assert_eq!(family, want, "{ch:?}");
+        if ch.is_ascii() { seen.0 = true } else { seen.1 = true }
+    }
+    assert_eq!(seen, (true, true));
+}
+
+/// A field result is one cluster, but its letters may be shaped in two fonts (the run's, and
+/// its high-ANSI font for the accented ones): each glyph is drawn in the font that shaped it.
+#[test]
+fn a_field_result_in_two_fonts_draws_each_glyph_in_its_own() {
+    let (ascii, hansi) = ("Source Serif 4", "JetBrains Mono");
+    let field = InlineObject::Field {
+        instr: "DOCPROPERTY Title".into(),
+        result: "Résumé".into(),
+        locked: false,
+        dirty: false,
+        code: false,
+        form: String::new(),
+    };
+    let mut d = Document::from_text("p ");
+    d.insert_object(&Pos::body(0, 2), field, &Default::default()).unwrap();
+    let len = 2 + wordcraft_doc::para::OBJ.len_utf8();
+    d.format_range(&Pos::body(0, 0), &Pos::body(0, len), &|c| {
+        c.font = Some(ascii.into());
+        c.font_hansi = Some(hansi.into());
+    })
+    .unwrap();
+    let families = glyph_families(&d);
+    assert!(families.contains(&('é', hansi.to_string())), "{families:?}");
+    assert!(families.contains(&('R', ascii.to_string())), "{families:?}");
+
+    // `EQ \o` draws texts on top of one another as one cluster: each in one font of its own
+    // here, the A in the run's, the é in its high-ANSI font.
+    let eq = InlineObject::Field {
+        instr: "eq \\o(A,\u{e9})".into(),
+        result: String::new(),
+        locked: false,
+        dirty: false,
+        code: false,
+        form: String::new(),
+    };
+    let mut d = Document::from_text("p ");
+    d.insert_object(&Pos::body(0, 2), eq, &Default::default()).unwrap();
+    d.format_range(&Pos::body(0, 0), &Pos::body(0, len), &|c| {
+        c.font = Some(ascii.into());
+        c.font_hansi = Some(hansi.into());
+    })
+    .unwrap();
+    let families = glyph_families(&d);
+    assert!(families.contains(&('é', hansi.to_string())), "{families:?}");
+    assert!(families.contains(&('A', ascii.to_string())), "{families:?}");
+}
+
+/// Each letter drawn on the first page and its font's family, checking that its glyph id is that
+/// font's.
+fn glyph_families(d: &Document) -> Vec<(char, String)> {
+    let l = lay(d);
+    let items = display::page_display(d, &l.pages[0], &display::DisplayOptions::default());
+    let mut families = Vec::new();
+    for i in &items {
+        let display::Draw::Glyphs { face, glyphs, text, ranges, .. } = i else { continue };
+        for (g, r) in glyphs.iter().zip(ranges) {
+            let Some(ch) = text.get(r.clone()).and_then(|t| t.chars().next()).filter(|c| c.is_alphabetic()) else { continue };
+            assert_eq!(g.0, face.glyph_for(ch), "{ch:?} drawn with another font's glyph id");
+            families.push((ch, face.get().family.clone()));
+        }
+    }
+    families
 }
 
 /// A page total in the footer ("Page X of Y") is filled in after pagination, so it doesn't make

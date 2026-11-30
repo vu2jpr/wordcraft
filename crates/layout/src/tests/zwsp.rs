@@ -137,3 +137,65 @@ fn a_row_of_zero_width_spaces_is_as_tall_as_a_row_of_text() {
     let steps: Vec<f32> = rows.windows(2).map(|w| w[1] - w[0]).collect();
     assert!((steps[1] - steps[0]).abs() < 0.01 && (steps[2] - steps[0]).abs() < 0.01, "row steps {steps:?}");
 }
+
+/// A field result that starts in the run's short ASCII font and goes on in its taller high-ANSI
+/// font (`w:hAnsi`) is one cluster: its line is as tall as the taller font's, as it would be for
+/// the same text outside a field.
+#[test]
+fn a_field_result_partly_in_a_taller_high_ansi_font_makes_its_line_taller() {
+    let with_field = |result: &str| {
+        let hansi = wordcraft_doc::CharProps { font_hansi: Some("Source Sans 3".into()), ..chr() };
+        let mut d = Document::new();
+        let mut p = para("p ");
+        p.mark = hansi.clone();
+        d.body = vec![wordcraft_doc::para_block(p)];
+        let field = wordcraft_doc::InlineObject::Field {
+            instr: "DOCPROPERTY Title".into(),
+            result: result.into(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        };
+        d.insert_object(&wordcraft_doc::Pos::body(0, 2), field, &hansi).unwrap();
+        d
+    };
+    let text = |t: &str| {
+        let hansi = wordcraft_doc::CharProps { font_hansi: Some("Source Sans 3".into()), ..chr() };
+        let mut d = Document::new();
+        let mut p = wordcraft_doc::Paragraph::with_text(t, hansi.clone());
+        p.mark = hansi;
+        p.props.space_before = Some(0.0);
+        p.props.space_after = Some(0.0);
+        p.props.line_spacing = Some(wordcraft_doc::props::LineSpacing::Multiple(1.0));
+        d.body = vec![wordcraft_doc::para_block(p)];
+        d
+    };
+    let short = line_heights(&with_field("A"))[0];
+    let mixed = line_heights(&with_field("A\u{e9}"))[0];
+    let as_text = line_heights(&text("p A\u{e9}"))[0];
+    assert!(mixed > short + 0.5, "the é makes the line taller: {short} {mixed}");
+    assert!((mixed - as_text).abs() < 0.01, "as tall as the same text outside a field: {mixed} {as_text}");
+}
+
+/// A run with a distinct high-ANSI font (`w:hAnsi`, here one with taller lines): a zero-width
+/// space is not high-ANSI text, so it stays in the run's ASCII font, at its line height. It
+/// counted as non-ASCII Latin text, and as a mark it also took the high-ANSI choice of the
+/// character before it.
+#[test]
+fn a_zero_width_space_stays_out_of_a_distinct_high_ansi_font() {
+    let with_hansi = |t: &str| {
+        let hansi = wordcraft_doc::CharProps { font_hansi: Some("Source Sans 3".into()), ..chr() };
+        let mut p = wordcraft_doc::Paragraph::with_text(t, hansi.clone());
+        p.mark = hansi;
+        p.props.space_before = Some(0.0);
+        p.props.space_after = Some(0.0);
+        p.props.line_spacing = Some(wordcraft_doc::props::LineSpacing::Multiple(1.0));
+        p
+    };
+    let mut d = Document::new();
+    d.body = ["x", "\u{200b}", "\u{200b}\u{200b}"].into_iter().map(|t| wordcraft_doc::para_block(with_hansi(t))).collect();
+    let h = line_heights(&d);
+    assert_eq!(h.len(), 3, "{h:?}");
+    assert!(h.iter().all(|v| (v - h[0]).abs() < 0.01), "lines of zero-width spaces as tall as text in the run's font: {h:?}");
+}
