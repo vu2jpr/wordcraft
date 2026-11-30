@@ -952,8 +952,13 @@ fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, depth: usize, counte
             let top = if joined(ctx.doc, &ctx.doc.body, block + 1, Some(block), None) { 0.0 } else { own.top };
             let (after, before) = merged_gap(ctx, &prev, &pl.rp, listed, pl.rp.space_before);
             if pl.rp.keep_next && depth < 8 {
-                let bottom = if joined(ctx.doc, &ctx.doc.body, block + 1, Some(block + 2), None) { 0.0 } else { own.bottom };
-                let kept = (pl.rp.style.clone(), pl.rp.contextual_spacing, pl.rp.space_after, pl.rp.after_auto, listed);
+                // As in `keep_together`: a paragraph ending in a page-break mark takes no bottom
+                // room and leaves no space after.
+                let web = matches!(ctx.opts.view, ViewMode::Web | ViewMode::Draft | ViewMode::Outline);
+                let break_mark = ends_in_break_mark(p, &pl, web);
+                let bottom = if break_mark || joined(ctx.doc, &ctx.doc.body, block + 1, Some(block + 2), None) { 0.0 } else { own.bottom };
+                let space_after = if break_mark { 0.0 } else { pl.rp.space_after };
+                let kept = (pl.rp.style.clone(), pl.rp.contextual_spacing, space_after, pl.rp.after_auto, listed);
                 after + before + top + pl.height + bottom + next_first_line(ctx, block + 1, width, depth + 1, counters, kept)
             } else {
                 // The room this one needs to start on the page with the kept paragraph before
