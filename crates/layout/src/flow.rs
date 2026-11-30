@@ -285,14 +285,20 @@ impl<'a> Flow<'a> {
         }
         let need = height
             + if rp.keep_next {
-                let kept = (rp.style.clone(), rp.contextual_spacing, rp.space_after, rp.after_auto, self.label.is_some());
+                // A paragraph ending in a page-break mark leaves no space after (`finish`).
+                let after = if ends_in_break_mark(self.p, &self.pl, pb.web) { 0.0 } else { rp.space_after };
+                let kept = (rp.style.clone(), rp.contextual_spacing, after, rp.after_auto, self.label.is_some());
                 next_first_line(ctx, self.block, self.width, 0, &mut ctx.counters.clone(), kept)
             } else {
                 0.0
             };
-        // (Against the whole column: balanced columns grow to hold it.)
+        // (Against the whole column: balanced columns grow to hold it.) When the paragraph and what
+        // it keeps with can't fit even an empty column, keep lines together still holds on its
+        // own: the paragraph moves whole if only its own lines fit there.
+        let room = pb.next_room(self.body_top);
+        let need = if need > room && rp.keep_lines { height } else { need };
         // With the 0.01 pt of slack the other fit checks take.
-        if pb.y + need > pb.bottom + 0.01 && !pb.fresh() && need <= pb.next_room(self.body_top) {
+        if pb.y + need > pb.bottom + 0.01 && !pb.fresh() && need <= room {
             pb.advance(self.block, self.body_top);
             pb.y += rp.space_before.min(0.0);
             return rp.space_before.min(0.0);
@@ -734,6 +740,17 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
 
 /// Whether `range` of `p`'s text holds nothing but zero-width markers (bookmarks, field and
 /// control boundaries…), or nothing at all: a line of them takes no room after a page break.
+/// Whether paragraph `p` laid out as `pl` ends in a page-break mark: a last line of only markers
+/// after a line that ends in a page break. The mark stays with the break, and the paragraph takes
+/// no bottom border room or space after there (`finish`). Not in the continuous views (`web`).
+fn ends_in_break_mark(p: &Paragraph, pl: &ParaLayout, web: bool) -> bool {
+    !web && pl.lines.len() >= 2
+        && pl
+            .lines
+            .get(pl.lines.len() - 2)
+            .is_some_and(|line| line.end == LineEnd::PageBreak && pl.lines.last().is_some_and(|mark| only_markers(p, mark.start..mark.stop)))
+}
+
 fn only_markers(p: &Paragraph, range: std::ops::Range<usize>) -> bool {
     let Some(text) = p.text.get(range.clone()) else { return false };
     text.char_indices().all(|(i, c)| c == wordcraft_doc::para::OBJ && p.object_at(range.start + i).is_some_and(InlineObject::is_marker))
